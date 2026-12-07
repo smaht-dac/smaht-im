@@ -156,12 +156,12 @@ A lazygit-inspired full-terminal UI for browsing and managing all
 ```
 ┌─ SMaHT Inserts Manager ─────────────────────────────────────────────────────────┐
 │ ┌─ Folders ──────────────────────┐ ┌─ Types in temp-local-inserts-devtest ──────┐│
-│ │ ● temp-local-inserts  [27]     │ │  aligned_reads.json  [20]                  ││
-│ │   temp-local-inserts-devtest   │ │  analyte.json         [4]                  ││
-│ │     [48]                       │ │  donor.json           [4]                  ││
-│ │   temp-local-inserts-staging   │ │  output_file.json    [12]                  ││
+│ │ ● temp-local-inserts  [27]     │ │  aligned_reads  [20]                       ││
+│ │   temp-local-inserts-devtest   │ │  analyte         [4]                       ││
+│ │     [48]                       │ │  donor           [4]                       ││
+│ │   temp-local-inserts-staging   │ │  output_file    [12]                       ││
 │ │     [12]                       │ └────────────────────────────────────────────┘│
-│ │   temp-local-inserts-test  [5] │ ┌─ Items in donor.json ───────────────────────┐│
+│ │   temp-local-inserts-test  [5] │ ┌─ Items in donor ───────────────────────────┐│
 │ │   temp-local-inserts-users [3] │ │ ✓  UUID                ID / Accession       ││
 │ │                                │ │    06c2197d-8cbc…  BCM1_DONOR_P1740         ││
 │ │                                │ │ ●  67ecc30b-3b71…  BCM1_DONOR_P5246  ←sel  ││
@@ -196,6 +196,10 @@ flight, regardless of which panel is focused.
 | `f` | Folders | **Sync** - re-run this folder's tracking query against the portal, merging in anything new. Streams live output; shows a diff if anything actually changed. If the tracking query has a Limit set and the folder already has that many items, this refreshes them in place instead of searching for more |
 | `t` | Folders | **Set tracking query** - pick an env + query (and optionally a result Limit, default All) for this folder to sync against (`f`) and check staleness with |
 | `A` | Folders | **Pull more** - queue one or more extra queries (each with its own Limit) to pull into this folder without touching its stored tracking query |
+| `f` | Folders | **Sync** - re-run this folder's tracking query against the portal, merging in anything new. Streams live output; shows a diff if anything actually changed |
+| `t` | Folders | **Set tracking query** - pick an env + query for this folder to sync against (`f`) and check staleness with |
+| `Q` | Folders | **View query** - show this folder's full tracking query; the Overview panel truncates long ones to fit |
+| `A` | Folders | **Pull more** - queue one or more extra queries to pull into this folder without touching its stored tracking query |
 | `p` | Folders | **View pull output** - full scrollable log of the current/last pull for the highlighted folder (shown only while/just after one has run) |
 | `x` | Folders | **Cancel** an in-progress pull/sync for the highlighted folder |
 | `H` | Folders | **History** - browse and restore this folder's pre-sync/restore backups (newest first, up to 10 kept) |
@@ -286,6 +290,7 @@ Default keybindings:
 | Select all | `^A` (ctrl+a) |
 | Sync from portal | `f` |
 | Set tracking query | `t` |
+| View full tracking query | `Q` |
 | Pull more (new query) | `A` |
 | View pull/sync output | `p` |
 | Cancel pull/sync | `x` |
