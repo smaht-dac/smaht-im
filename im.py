@@ -159,7 +159,7 @@ def run_update_inserts(dest: str, env: str, search_query: str, refresh: bool = F
 
     click.echo(f"  $ {' '.join(cmd)}")
     click.echo()
-    result = subprocess.run(cmd)
+    result = subprocess.run(cmd, cwd=REPO_ROOT)
     return result.returncode == 0
 
 
