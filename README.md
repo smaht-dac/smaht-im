@@ -178,6 +178,14 @@ A folder actively pulling/syncing shows a live spinner there instead, and the
 footer shows an overall "N pulling" indicator whenever any folder has one in
 flight, regardless of which panel is focused.
 
+One more column, just before the age, shows each folder's automatic schema
+validation status (does this folder's JSON actually match the portal's own
+type schemas): `~` checking, `?` never checked yet, `↻` stale (the portal's
+schemas changed since this was last checked - a recheck is already running
+in the background), `✓` ok, `✗` failed. This is purely informational and
+never blocks `a`/Load - see `V` below for the full detail view, including an
+on-demand Postgres-backed dry-run that also catches broken links.
+
 ### Key actions
 
 | Key | Panel | Action |
@@ -203,6 +211,7 @@ flight, regardless of which panel is focused.
 | `p` | Folders | **View pull output** - full scrollable log of the current/last pull for the highlighted folder (shown only while/just after one has run) |
 | `x` | Folders | **Cancel** an in-progress pull/sync for the highlighted folder |
 | `H` | Folders | **History** - browse and restore this folder's pre-sync/restore backups (newest first, up to 10 kept) |
+| `V` | Folders | **Validate** - view this folder's schema-check status (automatic, runs at startup and after every edit) and optionally run a full Postgres-backed dry-run on demand; informational only, never blocks `a`/Load |
 | `y` | Folders | **Copy** every item in the folder (or all selected folders, merged) to the clipboard as JSON (`{ typeName: [...] }`) |
 | `y` | Types | **Copy** every item in the highlighted type to the clipboard as a plain JSON array |
 | `E` | Types / Items | **Edit** the highlighted type's JSON file directly in `$EDITOR`/`$VISUAL` (falls back to `vi`), for hand-edits the app has no dedicated UI for (arbitrary interleaving, editing field values). Backs the folder up first (`H` to restore). If this folder is currently loaded, the edit is mirrored into the working copy immediately, so it isn't mistaken for an external edit and auto-snapshotted into a new folder next launch |
@@ -295,6 +304,7 @@ Default keybindings:
 | View pull/sync output | `p` |
 | Cancel pull/sync | `x` |
 | View folder backup history | `H` |
+| View validation status / run full check | `V` |
 | Refresh | `R` |
 | Expand error log | `L` |
 | View full log file | `F` |
@@ -309,7 +319,7 @@ item JSON detail view.
 
 ---
 
-**What imc needs to run:** Node.js 24 (below) is enough for browsing, loading, diffing, and moving items between folders you already have locally. Pulling or syncing data from the portal (`f`, `A`, creating a folder with a query) additionally needs the same `smaht311` Python environment `im` does, see [the `im` CLI's Prerequisites section](#prerequisites) further down, since imc shells out to the same `update-inserts-from-server`. The clipboard-copy keybinding (`y`) is macOS-only.
+**What imc needs to run:** Node.js 24 (below) is enough for browsing, loading, diffing, and moving items between folders you already have locally. Pulling or syncing data from the portal (`f`, `A`, creating a folder with a query) additionally needs the same `smaht311` Python environment `im` does, see [the `im` CLI's Prerequisites section](#prerequisites) further down, since imc shells out to the same `update-inserts-from-server`. The automatic schema check (`V`) only needs that same `smaht311` environment; its on-demand full dry-run additionally needs a running Postgres and the same app configuration `make deploy1` already depends on - without either, it reports "unavailable" rather than failing. The clipboard-copy keybinding (`y`) is macOS-only.
 
 ### Setup
 

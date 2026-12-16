@@ -8,6 +8,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 export const REPO_ROOT =
   process.env.SMAHT_REPO_ROOT ?? path.join(os.homedir(), 'dbmi', 'smaht-portal');
@@ -30,6 +31,24 @@ export const BRANCHES_BASE = path.join(os.homedir(), '.smaht-im', 'branches');
 
 const HISTORY_FILE = path.join(os.homedir(), '.smaht-im', 'activation-history.json');
 const HEAD_FILE     = path.join(os.homedir(), '.smaht-im', 'HEAD');
+
+// esbuild bundles this file into a single dist/imc.js, so import.meta.url
+// always resolves to that output file's own location (one level below the
+// package root) regardless of how deep core.js itself started out in src/ —
+// see bin/imc.js, which resolves dist/imc.js the same way.
+const PACKAGE_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SCRIPTS_DIR  = path.join(PACKAGE_ROOT, 'scripts');
+
+// A bare 'python' resolves against PATH, which on this machine lists a
+// specific pyenv version's own bin/ directory before the pyenv shims dir —
+// PYENV_VERSION is silently ignored in that case (confirmed: it ran the
+// wrong interpreter entirely). Unlike update-inserts-from-server (a command
+// name unique to the smaht311 env, dispatched correctly via the shim), the
+// validation scripts need the absolute interpreter path. SMAHT_PYTHON_BIN
+// overrides this (same convention as SMAHT_REPO_ROOT above) so tests can
+// point it at test/fixtures/bin/python instead.
+const PYTHON_BIN = process.env.SMAHT_PYTHON_BIN
+  ?? path.join(os.homedir(), '.pyenv', 'versions', 'smaht311', 'bin', 'python');
 
 /**
  * Resolve a folder name to its on-disk directory. The literal working copy
@@ -646,6 +665,8 @@ export function moveItems(uuidSet, srcName, dstName, typeName, options = {}) {
     message += `; also copied ${linkedCopied} linked item${linkedCopied !== 1 ? 's' : ''} (${linkedTypeNames.join(', ')}) into the destination - left in place in the source too`;
   }
 
+  saveBranchMeta(srcName, { __validation__: null });
+  saveBranchMeta(dstName, { __validation__: null });
   refreshWorkingCopyIfActive(srcName);
   refreshWorkingCopyIfActive(dstName);
 
@@ -693,6 +714,7 @@ export function reorderItems(folderName, typeName, uuidSet, targetUuid, position
   const insertAt = position === 'before' ? targetIdx : targetIdx + 1;
   const reordered = [...rest.slice(0, insertAt), ...moved, ...rest.slice(insertAt)];
   writeJson(filePath, reordered);
+  saveBranchMeta(folderName, { __validation__: null });
   refreshWorkingCopyIfActive(folderName);
 
   const n = moved.length;
@@ -870,6 +892,7 @@ export function restoreBackup(folderName, backupId) {
   for (const f of fs.readdirSync(backupDir).filter(n => n.endsWith('.json') && n !== BACKUP_META_FILE)) {
     fs.copyFileSync(path.join(backupDir, f), path.join(destPath, f));
   }
+  saveBranchMeta(folderName, { __validation__: null });
   refreshWorkingCopyIfActive(folderName);
   return `Restored '${folderLabel(folderName)}' to backup from ${backupId}`;
 }
@@ -946,6 +969,7 @@ export function editTypeFile(folderName, typeName) {
     return { edited: false, error: `Saved file is not valid JSON: ${e.message}` };
   }
 
+  saveBranchMeta(folderName, { __validation__: null });
   refreshWorkingCopyIfActive(folderName);
   return { edited: true };
 }
@@ -1121,7 +1145,7 @@ export function syncFolderAsync(folderName, onLine, onDone) {
   const folderPath = resolveFolderPath(folderName);
   return spawnUpdateInsertsAsync({ env, query, dest: folderPath, limit, updateOnly }, onLine, (result) => {
     if (result.success) {
-      saveBranchMeta(folderName, { __remote_cache__: null });
+      saveBranchMeta(folderName, { __remote_cache__: null, __validation__: null });
       refreshWorkingCopyIfActive(folderName);
     }
     const diff = result.success ? diffFolderObjects(before, loadFolder(folderName)) : null;
@@ -1206,7 +1230,7 @@ export function pullBatchIntoFolderAsync(folderName, env, queries, onQuery, onLi
         runAt(i + 1);
         return;
       }
-      saveBranchMeta(folderName, { __remote_cache__: null });
+      saveBranchMeta(folderName, { __remote_cache__: null, __validation__: null });
       refreshWorkingCopyIfActive(folderName);
       const diff = diffFolderObjects(before, loadFolder(folderName));
       onDone({ success: true, killed: false, ranCount: list.length, totalCount: list.length, failedQuery: null, diff });
@@ -1221,6 +1245,194 @@ export function pullBatchIntoFolderAsync(folderName, env, queries, onQuery, onLi
   // setup code (right after calling this function) has finished running.
   queueMicrotask(() => runAt(0));
   return { kill: () => currentKill() };
+}
+
+// ── validation ────────────────────────────────────────────────────────────────
+
+/**
+ * The portal checkout's current git state: a short commit sha plus whether
+ * the working tree has any uncommitted changes. Used to stamp and compare
+ * validation results — staleness is a direct version match, not a TTL (see
+ * checkSchemaValidationAsync), since a result only ever goes stale when the
+ * portal's schemas change, independent of whether the folder's own files did.
+ */
+export function getPortalVersion() {
+  const sha   = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: REPO_ROOT }).toString().trim();
+  const dirty = execFileSync('git', ['status', '--porcelain'], { cwd: REPO_ROOT }).toString().trim().length > 0;
+  return { sha, dirty };
+}
+
+const SCHEMA_CACHE_DIR = path.join(os.homedir(), '.smaht-im', 'schema-cache');
+const schemaExportInFlight = new Map(); // cachePath -> Promise<string>
+
+/**
+ * Ensure a schema-cache JSON blob (every type's merged JSON schema, from
+ * export_schemas.py) exists on disk for the given portal version, spawning
+ * the script on a miss. Resolves to the cache file's absolute path.
+ *
+ * A dirty working tree can't be fingerprinted precisely — two different
+ * uncommitted diffs both read as the same { sha, dirty: true } — so a dirty
+ * tree's cache file is namespaced by this process's own pid: still reused
+ * across however many folders get checked within this one run (same
+ * existsSync + in-flight-promise dedup as the clean case), just never
+ * trusted as a leftover from some earlier run whose diff may have differed.
+ */
+export function ensureSchemaCache(version) {
+  const safeSha  = (version.sha || 'unknown').replace(/[^a-zA-Z0-9]/g, '');
+  const fileName = version.dirty ? `${safeSha}-dirty-${process.pid}.json` : `${safeSha}.json`;
+  const cachePath = path.join(SCHEMA_CACHE_DIR, fileName);
+
+  if (fs.existsSync(cachePath)) return Promise.resolve(cachePath);
+
+  const inFlight = schemaExportInFlight.get(cachePath);
+  if (inFlight) return inFlight;
+
+  const promise = new Promise((resolve, reject) => {
+    fs.mkdirSync(SCHEMA_CACHE_DIR, { recursive: true });
+    const child = spawn(PYTHON_BIN, [path.join(SCRIPTS_DIR, 'export_schemas.py'), cachePath], {
+      cwd: REPO_ROOT,
+      stdio: 'ignore',
+    });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0 && fs.existsSync(cachePath)) resolve(cachePath);
+      else reject(new Error(`export_schemas.py exited with code ${code}`));
+    });
+  }).finally(() => schemaExportInFlight.delete(cachePath));
+
+  schemaExportInFlight.set(cachePath, promise);
+  return promise;
+}
+
+/**
+ * Fast, dependency-free structural validation of a folder's JSON against
+ * each type's schema (validate_schema.py) — no Postgres, no live app, safe
+ * to run automatically (startup + after every mutation).
+ *
+ * When a cached result's stamped version still matches the portal's current
+ * git state, calls onProgress once with that cached result and returns —
+ * nothing to recompute. When there's no cached result at all (first check
+ * ever), calls onProgress({ status: 'checking' }) and waits for the real
+ * result. When a cached result exists but its version no longer matches
+ * (the portal's schemas changed since), calls onProgress ONCE IMMEDIATELY
+ * with status 'stale' (the old, still-informative result, honestly labeled
+ * as possibly outdated) and THEN, once the background recheck completes,
+ * calls onProgress again with the fresh result — never blanking a folder
+ * that already has a perfectly fine, if outdated, answer to show.
+ * Either way, a fresh result gets persisted under __validation__.schema
+ * before that final callback.
+ * Calls onProgress({ status: 'checking' | 'stale' | 'ok' | 'error', errors, version, checked_at }).
+ */
+export function checkSchemaValidationAsync(folderName, onProgress) {
+  const meta    = loadBranchMeta(folderName);
+  const version = getPortalVersion();
+  const cached  = meta.__validation__?.schema;
+  const isFresh = cached?.version?.sha === version.sha && cached?.version?.dirty === version.dirty;
+
+  if (cached && isFresh) {
+    onProgress({ status: cached.status, errors: cached.errors ?? [], version: cached.version, checked_at: cached.checked_at });
+    return;
+  }
+  if (cached) {
+    onProgress({ status: 'stale', errors: cached.errors ?? [], version: cached.version, checked_at: cached.checked_at });
+  } else {
+    onProgress({ status: 'checking' });
+  }
+
+  const fail = (message) => {
+    onProgress({ status: 'error', errors: [{ message }], version, checked_at: new Date().toISOString() });
+  };
+
+  ensureSchemaCache(version).then((cachePath) => {
+    const folderPath = resolveFolderPath(folderName);
+    const child = spawn(PYTHON_BIN, [path.join(SCRIPTS_DIR, 'validate_schema.py'), folderPath, cachePath], {
+      cwd: REPO_ROOT,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.on('error', (e) => fail(e.message));
+    child.on('close', () => {
+      let result;
+      try { result = JSON.parse(out); }
+      catch { fail('validate_schema.py produced invalid output'); return; }
+
+      const checked_at = new Date().toISOString();
+      const status = result.ok ? 'ok' : 'error';
+      const errors = result.errors ?? [];
+      saveBranchMeta(folderName, {
+        __validation__: { ...meta.__validation__, schema: { checked_at, version, status, errors } },
+      });
+      onProgress({ status, errors, version, checked_at });
+    });
+  }).catch((e) => fail(e.message));
+}
+
+/**
+ * Full, on-demand, Postgres-backed dry-run validation of a folder (the
+ * actual loader's validate_only mode via validate_dryrun.py) — not run
+ * automatically, since it needs a live app boot against real Postgres.
+ * Streams raw loader output line-by-line via onLine (same convention as
+ * spawnUpdateInsertsAsync), then persists the final result under
+ * __validation__.full before calling onDone — unless the run was killed,
+ * in which case nothing is persisted (same as a killed sync never updating
+ * __remote_cache__).
+ * onDone({ success, killed, status, errors, unavailableReason, version, checked_at }).
+ * Returns { cmd, kill() }.
+ */
+export function runFullValidationAsync(folderName, onLine, onDone) {
+  const folderPath = resolveFolderPath(folderName);
+  const version    = getPortalVersion();
+  const scriptPath = path.join(SCRIPTS_DIR, 'validate_dryrun.py');
+  const cmd = `${PYTHON_BIN} ${scriptPath} ${folderPath}`;
+
+  const child = spawn(PYTHON_BIN, [scriptPath, folderPath], {
+    stdio: 'pipe',
+    env: { ...process.env, PYENV_VERSION: 'smaht311' },
+    cwd: REPO_ROOT,
+  });
+
+  let killedByUs = false;
+  let resultLine = null;
+  let buf = '';
+  const flush = (data) => {
+    buf += data.toString();
+    const lines = buf.split('\n');
+    buf = lines.pop();
+    for (const line of lines) {
+      if (line.startsWith('RESULT:')) resultLine = line.slice('RESULT:'.length);
+      else if (line) onLine(line);
+    }
+  };
+  child.stdout.on('data', flush);
+  child.stderr.on('data', flush);
+
+  child.on('close', () => {
+    if (buf) {
+      if (buf.startsWith('RESULT:')) resultLine = buf.slice('RESULT:'.length);
+      else onLine(buf);
+    }
+
+    let parsed = null;
+    try { parsed = resultLine ? JSON.parse(resultLine) : null; } catch { parsed = null; }
+    const status = parsed?.status ?? 'error';
+    const errors = parsed?.errors ?? (parsed ? [] : [{ message: 'validate_dryrun.py produced no result' }]);
+    const unavailableReason = parsed?.unavailableReason ?? null;
+    const checked_at = new Date().toISOString();
+
+    if (!killedByUs) {
+      const meta = loadBranchMeta(folderName);
+      saveBranchMeta(folderName, {
+        __validation__: { ...meta.__validation__, full: { checked_at, version, status, errors, unavailableReason } },
+      });
+    }
+    onDone({ success: !killedByUs && status === 'ok', killed: killedByUs, status, errors, unavailableReason, version, checked_at });
+  });
+
+  return {
+    cmd,
+    kill() { killedByUs = true; child.kill('SIGTERM'); },
+  };
 }
 
 /**
@@ -1252,6 +1464,7 @@ export function syncItemAsync(folderName, typeName, uuid, env, onDone) {
       const before = items[idx];
       items[idx] = fresh;
       writeJson(filePath, items);
+      saveBranchMeta(folderName, { __validation__: null });
       refreshWorkingCopyIfActive(folderName);
 
       onDone(true, `Item refreshed from ${env} portal`, diffItemFields(before, fresh));

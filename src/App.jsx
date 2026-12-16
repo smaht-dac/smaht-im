@@ -25,6 +25,9 @@ import {
   getFolderTracking,
   loadEnvAuth,
   checkRemoteAsync,
+  getPortalVersion,
+  checkSchemaValidationAsync,
+  runFullValidationAsync,
   syncFolderAsync,
   pullBatchIntoFolderAsync,
   syncItemAsync,
@@ -68,6 +71,7 @@ import {
   PullLogModal,
   ItemDetailModal,
   QueryDetailModal,
+  ValidationModal,
   NotificationBar,
 } from './Modals.jsx';
 
@@ -99,6 +103,7 @@ function Footer({ focus, bindings, pulling, viewDetail, foldersCollapsed, pullin
     { key: bindingLabel(kb.pullMore),     desc: 'Pull More', active: focus === 'folders' },
     { key: bindingLabel(kb.exportAnon),   desc: 'Export',  active: focus === 'folders' },
     { key: bindingLabel(kb.viewHistory),  desc: 'History', active: focus === 'folders' },
+    { key: bindingLabel(kb.validate),     desc: 'Validate', active: focus === 'folders' },
     { key: bindingLabel(kb.expandLog),    desc: 'Log',     active: true },
     { key: bindingLabel(kb.viewFullLog),  desc: 'Full Log', active: true },
     { key: bindingLabel(kb.refresh),      desc: 'Refresh', active: true },
@@ -185,8 +190,23 @@ export default function App() {
   const [remoteStatus,  setRemote]      = useState(new Map());
   const [syncDiff,       setSyncDiff]       = useState(null); // { folderName, rows } — folder-sync "what changed"
   const [itemSyncResult, setItemSyncResult] = useState(null); // { item, changes }     — item-sync "what changed"
+  // Fast schema-only validation (automatic — startup + after every mutation).
+  // Each entry is whatever checkSchemaValidationAsync's onProgress handed
+  // back: { status: 'checking'|'stale'|'ok'|'error', errors, version, checked_at }.
+  const [schemaValidation, setSchemaValidation] = useState(new Map());
+  // Full, on-demand, Postgres-backed dry-run (only ever runs from inside
+  // ValidationModal — never automatic). Entry shape while running:
+  // { cmd, kill, lastLine, done: false }; once done, merged with whatever
+  // runFullValidationAsync's onDone handed back (status, errors, etc).
+  const [fullValidation, setFullValidation] = useState(new Map());
+  const fullValidationLinesRef = useRef(new Map()); // folderName -> full output buffer, read by ValidationModal
 
   const didInitialCheck = useRef(false);
+  // Computed once per session, not on every render — the portal's git state
+  // essentially never changes mid-session, and this is purely a UI-side
+  // staleness comparison (checkSchemaValidationAsync does its own fresh
+  // comparison internally regardless, see core.js).
+  const [portalVersion] = useState(() => { try { return getPortalVersion(); } catch { return null; } });
 
   // ── derived ───────────────────────────────────────────────────────────────
 
@@ -198,6 +218,13 @@ export default function App() {
   const currentFolderQuery = currentFolder ? getFolderTracking(currentFolder.name)?.query ?? null : null;
   const currentRemoteStatus = currentFolder ? remoteStatus.get(currentFolder.name) : null;
   const currentFolderBehind = currentRemoteStatus?.status === 'ok' ? currentRemoteStatus.behind : 0;
+  const currentSchemaResult = currentFolder ? schemaValidation.get(currentFolder.name) ?? null : null;
+  // Prefer this session's live full-validation run state over whatever's
+  // merely persisted from an earlier run — same precedence as inside the
+  // modal-rendering block below.
+  const currentFullResult = currentFolder
+    ? (fullValidation.get(currentFolder.name) ?? loadBranchMeta(currentFolder.name).__validation__?.full ?? null)
+    : null;
 
   // Actions that act "on the pull" (p/x/E/Footer's hints) are scoped to
   // whichever folder is currently highlighted, not "the one global pull",
@@ -273,14 +300,54 @@ export default function App() {
       const hasTracking = typeKeys.length > 0 || !!meta.__tracking__?.query;
       if (!hasTracking) {
         setRemote(prev => new Map(prev).set(f.name, { status: 'untracked' }));
-        return;
+      } else {
+        setRemote(prev => new Map(prev).set(f.name, { status: 'checking' }));
+        setTimeout(() => checkRemoteAsync(f.name, result => {
+          setRemote(prev => new Map(prev).set(f.name, result));
+        }), i * 200);
       }
-      setRemote(prev => new Map(prev).set(f.name, { status: 'checking' }));
-      setTimeout(() => checkRemoteAsync(f.name, result => {
-        setRemote(prev => new Map(prev).set(f.name, result));
+
+      // Schema validation has no "untracked" precondition — every folder's
+      // JSON can always be checked against the portal's schemas — so unlike
+      // the remote check above, this always runs regardless of hasTracking.
+      setTimeout(() => checkSchemaValidationAsync(f.name, result => {
+        setSchemaValidation(prev => new Map(prev).set(f.name, result));
       }), i * 200);
     });
   }, [folders]);
+
+  const triggerSchemaValidation = (folderName) => {
+    checkSchemaValidationAsync(folderName, result => {
+      setSchemaValidation(prev => new Map(prev).set(folderName, result));
+    });
+  };
+
+  // Starts the full, on-demand dry-run for one folder (see ValidationModal).
+  // No-op if one's already running for this folder — only one at a time per
+  // folder, same convention as pullStates/isFolderPulling above.
+  const startFullValidation = (folderName) => {
+    const existing = fullValidation.get(folderName);
+    if (existing && !existing.done) return;
+
+    fullValidationLinesRef.current.set(folderName, []);
+    const { cmd, kill } = runFullValidationAsync(
+      folderName,
+      (line) => {
+        const buf = fullValidationLinesRef.current.get(folderName) ?? [];
+        buf.push(line);
+        fullValidationLinesRef.current.set(folderName, buf);
+        setFullValidation(prev => {
+          const p = prev.get(folderName);
+          if (!p || p.done) return prev;
+          return new Map(prev).set(folderName, { ...p, lastLine: line });
+        });
+      },
+      (result) => {
+        setFullValidation(prev => new Map(prev).set(folderName, { ...prev.get(folderName), ...result, done: true }));
+      },
+    );
+    setFullValidation(prev => new Map(prev).set(folderName, { cmd, kill, lastLine: cmd, done: false }));
+  };
 
   const triggerRemoteCheck = (folderName) => {
     const meta     = loadBranchMeta(folderName);
@@ -496,6 +563,11 @@ export default function App() {
     if (matches(bindings.viewHistory, input, key)) {
       if (!currentFolder) { notify('No folder selected', true); return; }
       setModal('history');
+      return;
+    }
+    if (matches(bindings.validate, input, key)) {
+      if (!currentFolder) { notify('No folder selected', true); return; }
+      setModal('validation');
       return;
     }
 
@@ -768,6 +840,7 @@ export default function App() {
                 // any other query-less folder) rather than storing a misleading one.
                 if (total === 1) saveBranchMeta(newName, { __tracking__: { env, query: queries[0].query, limit: queries[0].limit } });
                 triggerRemoteCheck(newName);
+                triggerSchemaValidation(newName);
               }
               if (!doLoad && prevLoaded) {
                 try { switchFolder(prevLoaded); } catch (_) {}
@@ -852,6 +925,8 @@ export default function App() {
       notify(result.message);
       setSelected(new Set());
       setItemIdx(prev => Math.max(0, prev - result.moved));
+      triggerSchemaValidation(currentFolder.name);
+      triggerSchemaValidation(dstName);
       refresh();
     } catch (e) {
       notify(e.message, true);
@@ -865,6 +940,7 @@ export default function App() {
       notify(result.message);
       setSelected(new Set());
       setItemIdx(result.insertAt);
+      triggerSchemaValidation(currentFolder.name);
       refresh();
     } catch (e) {
       notify(e.message, true);
@@ -889,6 +965,7 @@ export default function App() {
       const result = editTypeFile(folderName, typeName);
       if (result.edited) {
         notify(`Saved edits to '${typeName}' in '${folderLabel(folderName)}'`);
+        triggerSchemaValidation(folderName);
       } else {
         notify(
           `Edit not applied: ${result.error} (press ${bindingLabel(bindings.viewHistory)} to restore the pre-edit backup if needed)`,
@@ -919,6 +996,7 @@ export default function App() {
       refresh();
       if (!ok) { notify(msg, true); return; }
       triggerRemoteCheck(folderName);
+      triggerSchemaValidation(folderName);
       const changed = (diff ?? []).filter(r => r.added > 0 || r.removed > 0);
       if (changed.length > 0) {
         notify(`Synced '${folderLabel(folderName)}'`);
@@ -953,6 +1031,7 @@ export default function App() {
           return;
         }
         triggerRemoteCheck(folderName);
+        triggerSchemaValidation(folderName);
         const changed = (result.diff ?? []).filter(r => r.added > 0 || r.removed > 0);
         if (changed.length > 0) {
           notify(`Pulled more into '${folderLabel(folderName)}' (${total} quer${plural})`);
@@ -977,6 +1056,7 @@ export default function App() {
       refresh();
       if (!ok) { notify(msg, true); return; }
       triggerRemoteCheck(folderName);
+      triggerSchemaValidation(folderName);
       if (changes && changes.length > 0) {
         notify(msg);
         setItemSyncResult({ item, changes });
@@ -992,6 +1072,7 @@ export default function App() {
     try {
       const msg = restoreBackup(backup.target, backup.id);
       notify(msg);
+      triggerSchemaValidation(backup.target);
       refresh();
     } catch (e) {
       notify(e.message, true);
@@ -1040,7 +1121,7 @@ export default function App() {
   const NOTIF_H      = 1;
   const contentHeight = Math.max(8, appHeight - footerHeight - NOTIF_H);
 
-  const overviewH = 9; // title + 4 data rows + 2 reserved hint rows + 2 border rows
+  const overviewH = 11; // title + 5 data rows + 3 reserved hint rows + 2 border rows
   const logH      = 6;
   const rowH      = contentHeight - overviewH - logH;
   // OverviewPanel fills whatever width FolderPanel doesn't take (it has no
@@ -1226,6 +1307,19 @@ export default function App() {
             onCancel={() => setModal(null)}
           />
         )}
+        {modal === 'validation' && currentFolder && (
+          <ValidationModal
+            folder={currentFolder}
+            schemaResult={currentSchemaResult}
+            fullResult={currentFullResult}
+            fullLines={fullValidationLinesRef.current.get(currentFolder.name) ?? []}
+            portalVersion={portalVersion}
+            onRerunSchema={() => triggerSchemaValidation(currentFolder.name)}
+            onRunFull={() => startFullValidation(currentFolder.name)}
+            onCancelFull={() => fullValidation.get(currentFolder.name)?.kill?.()}
+            onClose={() => setModal(null)}
+          />
+        )}
         {modal === 'pull-log' && currentPullState && (
           <PullLogModal
             pull={currentPullState}
@@ -1295,6 +1389,7 @@ export default function App() {
           height={contentHeight}
           isFocused={focus === 'folders'}
           remoteStatus={remoteStatus}
+          schemaValidation={schemaValidation}
           pullingFolderNames={pullingFolderNames}
           selectedNames={selectedFolderNames}
           collapsed={foldersCollapsed}
@@ -1310,6 +1405,9 @@ export default function App() {
             behind={currentFolderBehind}
             syncKey={bindingLabel(bindings.sync)}
             viewQueryKey={bindingLabel(bindings.viewQuery)}
+            schemaResult={currentSchemaResult}
+            fullResult={currentFullResult}
+            validateKey={bindingLabel(bindings.validate)}
             width={overviewWidth}
             height={overviewH}
           />
