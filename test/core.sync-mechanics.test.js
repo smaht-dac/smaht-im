@@ -1,6 +1,7 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { useTempEnv } from './helpers/env.js';
 
@@ -241,5 +242,34 @@ describe('syncItemAsync', () => {
         resolve();
       });
     });
+  });
+
+  // Regression guard: OntologyTerm and TrackingItem are excluded from
+  // /search/ unless their exact type name is requested (snovault hardcodes
+  // this in lucene_builder.py) - a bare uuid=... search silently omits them.
+  // status=* is NOT a wildcard in this search view: it's parsed as a literal
+  // term and matches nothing, so it must never be added to this query.
+  test('scopes the search to every type, not just a default subset', async () => {
+    fs.writeFileSync(
+      path.join(os.homedir(), '.smaht-keys.json'),
+      JSON.stringify({ data: { key: 'k', secret: 's', server: 'https://x.example' } }),
+    );
+    const full = core.createFolder('item-sync-query-scope');
+    fs.writeFileSync(path.join(core.BRANCHES_BASE, full, 'donor.json'), JSON.stringify([{ uuid: 'some-uuid' }]));
+
+    const realFetch = globalThis.fetch;
+    let requestedUrl = null;
+    globalThis.fetch = async (url) => {
+      requestedUrl = url;
+      return { ok: true, json: async () => ({ '@graph': [{ uuid: 'some-uuid' }] }) };
+    };
+    try {
+      await new Promise((resolve) => {
+        core.syncItemAsync(full, 'donor', 'some-uuid', 'data', () => resolve());
+      });
+    } finally { globalThis.fetch = realFetch; }
+
+    assert.match(requestedUrl, /[?&]type=Item&type=OntologyTerm&type=TrackingItem&uuid=some-uuid/);
+    assert.doesNotMatch(requestedUrl, /status=/);
   });
 });

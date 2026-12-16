@@ -24,6 +24,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from click.testing import CliRunner
 
 _TMP_HOME = tempfile.mkdtemp(prefix="imc-test-home-")
 _TMP_REPO_ROOT = tempfile.mkdtemp(prefix="imc-test-repo-")
@@ -139,6 +142,38 @@ class GetAuthKeyTests(unittest.TestCase):
     def test_returns_the_entry_when_present(self):
         im.KEYS_FILE.write_text(json.dumps({"data": {"key": "k", "secret": "s", "server": "https://x"}}))
         self.assertEqual(im.get_auth_key("data"), {"key": "k", "secret": "s", "server": "https://x"})
+
+
+class RunUpdateInsertsTests(unittest.TestCase):
+    # Regression guard: update-inserts-from-server writes to a path relative
+    # to the process cwd, so im must pin that cwd to REPO_ROOT or a pull run
+    # from any other directory fails to find/create its destination folder.
+    @patch("im.subprocess.run")
+    def test_runs_with_cwd_pinned_to_repo_root(self, mock_run):
+        mock_run.return_value.returncode = 0
+        im.run_update_inserts("temp-local-inserts", "data", "type=Donor")
+        self.assertEqual(mock_run.call_args.kwargs.get("cwd"), im.REPO_ROOT)
+
+
+class PullUuidQueryTests(unittest.TestCase):
+    # Regression guard: OntologyTerm and TrackingItem are excluded from
+    # /search/ unless their exact type name is requested (snovault hardcodes
+    # this in lucene_builder.py) - a bare uuid=... search silently omits them.
+    # status=* is NOT a wildcard in this search view: it's parsed as a literal
+    # term and matches nothing, so it must never be added to this query.
+    def setUp(self):
+        shutil.rmtree(im.INSERTS_BASE, ignore_errors=True)
+
+    @patch("im.run_update_inserts")
+    def test_uuid_pull_scopes_the_search_to_every_type(self, mock_run):
+        mock_run.return_value = True
+        runner = CliRunner()
+        result = runner.invoke(im.cli, ["pull", "--uuid", "abc-123", "--dir", "temp-local-inserts-uuidtest"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        query = mock_run.call_args.args[2]
+        self.assertTrue(query.startswith("type=Item&type=OntologyTerm&type=TrackingItem&"))
+        self.assertIn("uuid=abc-123", query)
+        self.assertNotIn("status=", query)
 
 
 if __name__ == "__main__":
