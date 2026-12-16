@@ -1234,7 +1234,9 @@ export function syncItemAsync(folderName, typeName, uuid, env, onDone) {
   const auth = loadEnvAuth(env);
   if (!auth) { onDone(false, `No credentials for env '${env}'`, null); return; }
 
-  const url = `${auth.server.replace(/\/$/, '')}/search/?uuid=${uuid}&limit=1`;
+  // type=Item&status=* so the search isn't scoped to a default item-type
+  // subset that silently drops some types (e.g. OntologyTerm) or statuses.
+  const url = `${auth.server.replace(/\/$/, '')}/search/?type=Item&status=*&uuid=${uuid}&limit=1`;
   const hdr = { Authorization: `Basic ${Buffer.from(`${auth.key}:${auth.secret}`).toString('base64')}` };
 
   fetch(url, { headers: hdr })

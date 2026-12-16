@@ -1,6 +1,7 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { useTempEnv } from './helpers/env.js';
 
@@ -241,5 +242,30 @@ describe('syncItemAsync', () => {
         resolve();
       });
     });
+  });
+
+  // Regression guard: a bare uuid=... search with no type/status filter
+  // silently omits some types (e.g. OntologyTerm) from the result.
+  test('scopes the search to every type and status, not just a default subset', async () => {
+    fs.writeFileSync(
+      path.join(os.homedir(), '.smaht-keys.json'),
+      JSON.stringify({ data: { key: 'k', secret: 's', server: 'https://x.example' } }),
+    );
+    const full = core.createFolder('item-sync-query-scope');
+    fs.writeFileSync(path.join(core.BRANCHES_BASE, full, 'donor.json'), JSON.stringify([{ uuid: 'some-uuid' }]));
+
+    const realFetch = globalThis.fetch;
+    let requestedUrl = null;
+    globalThis.fetch = async (url) => {
+      requestedUrl = url;
+      return { ok: true, json: async () => ({ '@graph': [{ uuid: 'some-uuid' }] }) };
+    };
+    try {
+      await new Promise((resolve) => {
+        core.syncItemAsync(full, 'donor', 'some-uuid', 'data', () => resolve());
+      });
+    } finally { globalThis.fetch = realFetch; }
+
+    assert.match(requestedUrl, /[?&]type=Item&status=\*&uuid=some-uuid/);
   });
 });

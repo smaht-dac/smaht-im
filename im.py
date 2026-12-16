@@ -270,7 +270,9 @@ def pull(dest, env, types, uuids, uuid_file, extra_filter, refresh):
         batch_size = 80  # stay under URL length limits
         for i in range(0, len(all_uuids), batch_size):
             batch = all_uuids[i : i + batch_size]
-            q = "&".join(f"uuid={u}" for u in batch)
+            # type=Item&status=* so the search isn't scoped to a default item-type
+            # subset that silently drops some types (e.g. OntologyTerm) or statuses.
+            q = "type=Item&status=*&" + "&".join(f"uuid={u}" for u in batch)
             label = f"{len(batch)} UUID(s)"
             if len(all_uuids) > batch_size:
                 label += f" (batch {i // batch_size + 1})"

@@ -155,5 +155,22 @@ class RunUpdateInsertsTests(unittest.TestCase):
         self.assertEqual(mock_run.call_args.kwargs.get("cwd"), im.REPO_ROOT)
 
 
+class PullUuidQueryTests(unittest.TestCase):
+    # Regression guard: a bare uuid=...&uuid=... search with no type/status
+    # filter silently omits some types (e.g. OntologyTerm) from the result.
+    def setUp(self):
+        shutil.rmtree(im.INSERTS_BASE, ignore_errors=True)
+
+    @patch("im.run_update_inserts")
+    def test_uuid_pull_scopes_the_search_to_every_type_and_status(self, mock_run):
+        mock_run.return_value = True
+        runner = CliRunner()
+        result = runner.invoke(im.cli, ["pull", "--uuid", "abc-123", "--dir", "temp-local-inserts-uuidtest"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        query = mock_run.call_args.args[2]
+        self.assertTrue(query.startswith("type=Item&status=*&"))
+        self.assertIn("uuid=abc-123", query)
+
+
 if __name__ == "__main__":
     unittest.main()
