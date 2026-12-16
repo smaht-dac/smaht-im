@@ -67,6 +67,23 @@ function remoteIndicator(rs) {
   return { text: '↓', color: 'yellow' };
 }
 
+/**
+ * Return indicator text and color for a schema-validation status entry
+ * (checkSchemaValidationAsync's result, see core.js). 'stale' means a
+ * cached result exists but was checked against an older portal version — a
+ * background recheck is already under way by the time this is ever shown
+ * (see checkSchemaValidationAsync), so it clears on its own; it's never
+ * something the user needs to act on, purely informational like every
+ * other glyph here.
+ */
+function validationIndicator(result) {
+  if (!result || result.status === 'checking') return { text: '~', color: 'gray'   };
+  if (result.status === 'stale')               return { text: '↻', color: 'yellow' };
+  if (result.status === 'error')               return { text: '✗', color: 'red'    };
+  if (result.status === 'ok')                  return { text: '✓', color: 'green'  };
+  return { text: '?', color: 'gray' };
+}
+
 // Blank columns on each side of the bracketed key inside the collapsed
 // strip, purely visual breathing room, not overhead needed to fit anything.
 const FOLDERS_COLLAPSED_PAD_X = 1;
@@ -84,16 +101,17 @@ export function folderPanelWidth(folders, collapsed, toggleKey) {
       + FOLDERS_COLLAPSED_PAD_X * 2
       + bracketedKey.length;
   }
-  // Dynamic width: fit longest branch name + count + right-aligned remote indicator + age
-  // Overhead: border(2) + paddingX(2) + cursor(2) + multiselect(2) + active(2) + count(8) + remote(1) + age(4) = 23
-  const DATE_W   = 4;
-  const REMOTE_W = 1; // indicator is always a single glyph: ~ ? ! ✓ ↓
-  const overhead = 22 + DATE_W + REMOTE_W;
+  // Dynamic width: fit longest branch name + count + right-aligned remote/validation indicators + age
+  // Overhead: border(2) + paddingX(2) + cursor(2) + multiselect(2) + active(2) + count(8) + remote(1) + validate(2) + age(4) = 25
+  const DATE_W     = 4;
+  const REMOTE_W   = 1; // indicator is always a single glyph: ~ ? ! ✓ ↓
+  const VALIDATE_W = 2; // one space separator + a single glyph: ~ ? ↻ ✓ ✗
+  const overhead = 22 + DATE_W + REMOTE_W + VALIDATE_W;
   const longestShortName = folders.reduce((max, f) => Math.max(max, folderLabel(f.name).length), 0);
   return Math.min(100, Math.max(36, longestShortName + overhead));
 }
 
-export function FolderPanel({ folders, selectedIdx, onSelect, height, isFocused, remoteStatus, pullingFolderNames, selectedNames, collapsed = false, toggleKey }) {
+export function FolderPanel({ folders, selectedIdx, onSelect, height, isFocused, remoteStatus, schemaValidation, pullingFolderNames, selectedNames, collapsed = false, toggleKey }) {
 
   useInput((input, key) => {
     if (!isFocused || collapsed) return;
@@ -145,10 +163,11 @@ export function FolderPanel({ folders, selectedIdx, onSelect, height, isFocused,
     );
   }
 
-  // Overhead: border(2) + paddingX(2) + cursor(2) + multiselect(2) + active(2) + count(8) + remote(1) + age(4) = 23
-  const DATE_W   = 4;
-  const REMOTE_W = 1; // indicator is always a single glyph: ~ ? ! ✓ ↓
-  const overhead = 22 + DATE_W + REMOTE_W;
+  // Overhead: border(2) + paddingX(2) + cursor(2) + multiselect(2) + active(2) + count(8) + remote(1) + validate(2) + age(4) = 25
+  const DATE_W     = 4;
+  const REMOTE_W   = 1; // indicator is always a single glyph: ~ ? ! ✓ ↓
+  const VALIDATE_W = 2; // one space separator + a single glyph: ~ ? ↻ ✓ ✗
+  const overhead = 22 + DATE_W + REMOTE_W + VALIDATE_W;
   const panelWidth = folderPanelWidth(folders, false, toggleKey);
   const nameWidth  = panelWidth - overhead;
 
@@ -186,6 +205,8 @@ export function FolderPanel({ folders, selectedIdx, onSelect, height, isFocused,
         const shortName = folderLabel(folder.name);
         const rs  = remoteStatus?.get(folder.name);
         const ind = remoteIndicator(rs);
+        const vs    = schemaValidation?.get(folder.name);
+        const vind  = validationIndicator(vs);
         const isPullingThisFolder = pullingFolderNames?.has(folder.name) ?? false;
 
         return (
@@ -213,6 +234,7 @@ export function FolderPanel({ folders, selectedIdx, onSelect, height, isFocused,
             {isPullingThisFolder
               ? <FolderRowPullSpinner width={REMOTE_W} />
               : <Text color={ind.color} wrap="truncate-end">{ind.text.padStart(REMOTE_W)}</Text>}
+            <Text color={vind.color} wrap="truncate-end"> {vind.text}</Text>
             <Text color="gray" wrap="truncate-end">  {relativeTime(folder.lastUpdated)}</Text>
           </Box>
         );
@@ -236,7 +258,23 @@ function OverviewRow({ label, value }) {
   );
 }
 
-export function OverviewPanel({ folder, envs, query, behind, syncKey, viewQueryKey, width = 80, height }) {
+/**
+ * Compact single-glyph summary of a folder's on-demand full dry-run result
+ * (runFullValidationAsync, see core.js) — same five-glyph vocabulary as
+ * validationIndicator (schema check) above, plus a sixth ('…', gray) for
+ * "unavailable" (Postgres/app boot failed — not a validation verdict either
+ * way, see validate_dryrun.py), distinct from both '✓' and '✗'.
+ */
+function fullValidationIndicator(result) {
+  if (!result)               return { text: '?', color: 'gray'  };
+  if (result.done === false) return { text: '~', color: 'gray'  }; // actively running
+  if (result.status === 'unavailable') return { text: '…', color: 'gray'  };
+  if (result.status === 'error')       return { text: '✗', color: 'red'   };
+  if (result.status === 'ok')          return { text: '✓', color: 'green' };
+  return { text: '?', color: 'gray' };
+}
+
+export function OverviewPanel({ folder, envs, query, behind, syncKey, viewQueryKey, schemaResult, fullResult, validateKey, width = 80, height }) {
   const label       = folder ? folderLabel(folder.name) : null;
   const lastUpdated = fmtFullDate(folder?.lastUpdated ?? null);
   const items       = folder ? String(folder.totalItems) : '—';
@@ -253,6 +291,29 @@ export function OverviewPanel({ folder, envs, query, behind, syncKey, viewQueryK
   const missing     = behind > 0
     ? `This folder is missing ${behind} insert${behind !== 1 ? 's' : ''} available on the live portal — press ${syncKey} to pull ${behind !== 1 ? 'them' : 'it'} down.`
     : '';
+
+  const schemaInd  = validationIndicator(schemaResult);
+  const schemaSha  = schemaResult?.version?.sha ? schemaResult.version.sha + (schemaResult.version.dirty ? '*' : '') : '—';
+  const schemaErrs = schemaResult?.errors?.length
+    ? ` (${schemaResult.errors.length} error${schemaResult.errors.length !== 1 ? 's' : ''})`
+    : '';
+  const fullInd = fullValidationIndicator(fullResult);
+  const fullText = !fullResult
+    ? 'not yet run'
+    : fullResult.done === false
+    ? 'running…'
+    : (fullResult.version?.sha ? fullResult.version.sha + (fullResult.version.dirty ? '*' : '') : '—');
+  // Same reason as queryMaxLen above: this row packs two independent
+  // statuses (schema + full) into one line, which can easily run past the
+  // panel's width — cap it to what's actually available and point at
+  // validateKey for the untruncated color-coded detail, rather than let
+  // Yoga's row layout silently clip/compress whichever segment runs out of
+  // room (confirmed: per-Text wrap="truncate-end" alone isn't enough once
+  // the ROW's total content exceeds the panel width, only truncating this
+  // one combined string reliably fits it).
+  const validatedMaxLen = Math.max(4, width - OVERVIEW_BORDER_W - OVERVIEW_PAD_X * 2 - OVERVIEW_LABEL_WIDTH);
+  const validatedRaw    = `${schemaInd.text} ${schemaSha}${schemaErrs}  full: ${fullInd.text} ${fullText}`;
+  const validatedText   = trunc(validatedRaw, validatedMaxLen);
 
   return (
     <Box
@@ -275,6 +336,16 @@ export function OverviewPanel({ folder, envs, query, behind, syncKey, viewQueryK
             `height` never has to account for a variable number of rows. */}
         <Box paddingLeft={OVERVIEW_LABEL_WIDTH}>
           <Text color="gray" wrap="truncate-end">{queryTruncated ? `press ${viewQueryKey} to view the full query` : ''}</Text>
+        </Box>
+        <Box>
+          <Text dimColor wrap="truncate-end">{'Validated'.padEnd(OVERVIEW_LABEL_WIDTH)}</Text>
+          <Text color={schemaInd.color} wrap="truncate-end">{validatedText}</Text>
+        </Box>
+        {/* Always rendered, same reserved-row convention as the Query hint
+            above — this panel's fixed `height` never varies with folder
+            state. */}
+        <Box paddingLeft={OVERVIEW_LABEL_WIDTH}>
+          <Text color="gray" wrap="truncate-end">{folder ? `press ${validateKey} to view validation details` : ''}</Text>
         </Box>
         <Box>
           <Text color="yellow">{missing}</Text>

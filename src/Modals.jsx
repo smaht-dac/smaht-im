@@ -587,6 +587,122 @@ export function QueryDetailModal({ folder, env, query, onClose }) {
   );
 }
 
+// ── ValidationModal ───────────────────────────────────────────────────────────
+// Full detail for both validation tiers (see core.js: checkSchemaValidationAsync,
+// runFullValidationAsync) — the fast automatic schema check, and the on-demand
+// Postgres-backed full dry-run, each independently re-runnable from here.
+
+const VALIDATION_GLYPH = {
+  checking: { text: '~', color: 'yellow', label: 'Checking…' },
+  stale:    { text: '↻', color: 'yellow', label: 'Stale (portal schemas changed since this was last checked)' },
+  ok:       { text: '✓', color: 'green',  label: 'OK' },
+  error:    { text: '✗', color: 'red',    label: 'Failed' },
+};
+
+function versionLabel(version) {
+  if (!version?.sha) return '—';
+  return version.sha + (version.dirty ? ' (dirty working tree)' : '');
+}
+
+function ValidationErrorList({ errors }) {
+  if (!errors || errors.length === 0) return null;
+  const visible = errors.slice(0, 8);
+  return (
+    <Box flexDirection="column" paddingLeft={2}>
+      {visible.map((e, i) => (
+        <Text key={i} color="red" wrap="truncate-end">
+          {trunc(`${e.type ? `${e.type}${e.uuid ? `/${e.uuid}` : ''}: ` : ''}${e.message}`, 90)}
+        </Text>
+      ))}
+      {errors.length > visible.length && (
+        <Text color="gray">…and {errors.length - visible.length} more</Text>
+      )}
+    </Box>
+  );
+}
+
+export function ValidationModal({ folder, schemaResult, fullResult, fullLines, portalVersion, onRerunSchema, onRunFull, onCancelFull, onClose }) {
+  const fullRunning = fullResult && fullResult.done === false;
+
+  useInput((input, key) => {
+    if (key.escape || input === 'q') { onClose(); return; }
+    if (input === 's' && schemaResult?.status !== 'checking') { onRerunSchema(); return; }
+    if (input === 'f' && !fullRunning) { onRunFull(); return; }
+    if (input === 'x' && fullRunning) { onCancelFull(); return; }
+  });
+
+  const label = folderLabel(folder.name);
+  const schemaGlyph = VALIDATION_GLYPH[schemaResult?.status] ?? { text: '?', color: 'gray', label: 'Never checked' };
+  const schemaCheckedLine = schemaResult?.version
+    ? `checked against ${versionLabel(schemaResult.version)}${schemaResult.checked_at ? `, ${new Date(schemaResult.checked_at).toLocaleString()}` : ''}`
+    : null;
+
+  const fullStatusLabel = !fullResult
+    ? 'Never run'
+    : fullRunning
+    ? 'Running…'
+    : fullResult.status === 'unavailable'
+    ? 'Unavailable'
+    : fullResult.status === 'ok'
+    ? 'OK'
+    : 'Failed';
+  const fullStatusColor = !fullResult
+    ? 'gray'
+    : fullRunning
+    ? 'yellow'
+    : fullResult.status === 'ok'
+    ? 'green'
+    : fullResult.status === 'unavailable'
+    ? 'gray'
+    : 'red';
+  const fullCheckedLine = fullResult?.version && !fullRunning
+    ? `checked against ${versionLabel(fullResult.version)}${fullResult.checked_at ? `, ${new Date(fullResult.checked_at).toLocaleString()}` : ''}`
+    : null;
+
+  return (
+    <Dialog title={`Validation — ${label}`} titleColor="cyan" width={92}>
+      {portalVersion && (
+        <>
+          <Text color="gray">Portal checkout currently at {versionLabel(portalVersion)}.</Text>
+          <Box height={1} />
+        </>
+      )}
+
+      <Text bold color="white">Schema check <Text color="gray">(fast, automatic — startup + after every edit)</Text></Text>
+      <Box>
+        <Text color={schemaGlyph.color} bold>{schemaGlyph.text} </Text>
+        <Text color={schemaGlyph.color}>{schemaGlyph.label}</Text>
+      </Box>
+      {schemaCheckedLine && <Text color="gray" wrap="truncate-end">{schemaCheckedLine}</Text>}
+      <ValidationErrorList errors={schemaResult?.errors} />
+
+      <Box height={1} />
+      <Text bold color="white">Full dry-run <Text color="gray">(Postgres-backed, on demand — the real loader's validate_only mode)</Text></Text>
+      <Text color={fullStatusColor}>{fullStatusLabel}</Text>
+      {fullCheckedLine && <Text color="gray" wrap="truncate-end">{fullCheckedLine}</Text>}
+      {!fullRunning && fullResult?.status === 'unavailable' && fullResult.unavailableReason && (
+        <Text color="gray">{fullResult.unavailableReason}</Text>
+      )}
+      {fullRunning && (fullLines?.length > 0) && (
+        <Box flexDirection="column" paddingLeft={2}>
+          {fullLines.slice(-8).map((line, i) => (
+            <Text key={i} color="gray" wrap="truncate-end">{trunc(line, 88)}</Text>
+          ))}
+        </Box>
+      )}
+      {!fullRunning && <ValidationErrorList errors={fullResult?.errors} />}
+
+      <ButtonBar buttons={[
+        ...(schemaResult?.status !== 'checking' ? [{ key: 's', label: 'Re-check schema', color: 'cyan' }] : []),
+        ...(fullRunning
+          ? [{ key: 'x', label: 'Cancel full dry-run', color: 'red' }]
+          : [{ key: 'f', label: 'Run full dry-run', color: 'cyan' }]),
+        { key: 'Esc / q', label: 'Close', color: 'gray' },
+      ]} />
+    </Dialog>
+  );
+}
+
 // ── HelpModal ─────────────────────────────────────────────────────────────────
 
 function buildHelpRows(bindings) {
@@ -642,6 +758,9 @@ function buildHelpRows(bindings) {
     [b('setQuery'),                       'Set tracking query for selected folder'],
     [b('viewQuery'),                      'View the selected folder\'s full tracking query (Overview truncates long ones)'],
     [b('pullMore'),                       'Pull more into folder via one or more queries run in order (tracking unchanged, no backup)'],
+    ['', ''],
+    ['Validation', ''],
+    [b('validate'),                       'View validation status for selected folder; re-run the schema check or a full dry-run'],
     ['', ''],
     ['Sync results & recovery', ''],
     ['  (automatic)',                     'A folder/item sync with real changes opens a "what changed" report'],
