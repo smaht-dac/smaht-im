@@ -156,20 +156,24 @@ class RunUpdateInsertsTests(unittest.TestCase):
 
 
 class PullUuidQueryTests(unittest.TestCase):
-    # Regression guard: a bare uuid=...&uuid=... search with no type/status
-    # filter silently omits some types (e.g. OntologyTerm) from the result.
+    # Regression guard: OntologyTerm and TrackingItem are excluded from
+    # /search/ unless their exact type name is requested (snovault hardcodes
+    # this in lucene_builder.py) - a bare uuid=... search silently omits them.
+    # status=* is NOT a wildcard in this search view: it's parsed as a literal
+    # term and matches nothing, so it must never be added to this query.
     def setUp(self):
         shutil.rmtree(im.INSERTS_BASE, ignore_errors=True)
 
     @patch("im.run_update_inserts")
-    def test_uuid_pull_scopes_the_search_to_every_type_and_status(self, mock_run):
+    def test_uuid_pull_scopes_the_search_to_every_type(self, mock_run):
         mock_run.return_value = True
         runner = CliRunner()
         result = runner.invoke(im.cli, ["pull", "--uuid", "abc-123", "--dir", "temp-local-inserts-uuidtest"])
         self.assertEqual(result.exit_code, 0, result.output)
         query = mock_run.call_args.args[2]
-        self.assertTrue(query.startswith("type=Item&status=*&"))
+        self.assertTrue(query.startswith("type=Item&type=OntologyTerm&type=TrackingItem&"))
         self.assertIn("uuid=abc-123", query)
+        self.assertNotIn("status=", query)
 
 
 if __name__ == "__main__":

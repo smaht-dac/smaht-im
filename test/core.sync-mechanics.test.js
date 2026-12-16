@@ -244,9 +244,12 @@ describe('syncItemAsync', () => {
     });
   });
 
-  // Regression guard: a bare uuid=... search with no type/status filter
-  // silently omits some types (e.g. OntologyTerm) from the result.
-  test('scopes the search to every type and status, not just a default subset', async () => {
+  // Regression guard: OntologyTerm and TrackingItem are excluded from
+  // /search/ unless their exact type name is requested (snovault hardcodes
+  // this in lucene_builder.py) - a bare uuid=... search silently omits them.
+  // status=* is NOT a wildcard in this search view: it's parsed as a literal
+  // term and matches nothing, so it must never be added to this query.
+  test('scopes the search to every type, not just a default subset', async () => {
     fs.writeFileSync(
       path.join(os.homedir(), '.smaht-keys.json'),
       JSON.stringify({ data: { key: 'k', secret: 's', server: 'https://x.example' } }),
@@ -266,6 +269,7 @@ describe('syncItemAsync', () => {
       });
     } finally { globalThis.fetch = realFetch; }
 
-    assert.match(requestedUrl, /[?&]type=Item&status=\*&uuid=some-uuid/);
+    assert.match(requestedUrl, /[?&]type=Item&type=OntologyTerm&type=TrackingItem&uuid=some-uuid/);
+    assert.doesNotMatch(requestedUrl, /status=/);
   });
 });

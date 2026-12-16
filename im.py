@@ -270,9 +270,12 @@ def pull(dest, env, types, uuids, uuid_file, extra_filter, refresh):
         batch_size = 80  # stay under URL length limits
         for i in range(0, len(all_uuids), batch_size):
             batch = all_uuids[i : i + batch_size]
-            # type=Item&status=* so the search isn't scoped to a default item-type
-            # subset that silently drops some types (e.g. OntologyTerm) or statuses.
-            q = "type=Item&status=*&" + "&".join(f"uuid={u}" for u in batch)
+            # OntologyTerm and TrackingItem are excluded from /search/ unless their
+            # exact type name is requested (snovault's lucene_builder.py hardcodes
+            # this) - list them explicitly alongside Item so a uuid batch can match
+            # any type. status=* is NOT a wildcard here: it's parsed as a literal
+            # term and matches nothing, so it must not be added.
+            q = "type=Item&type=OntologyTerm&type=TrackingItem&" + "&".join(f"uuid={u}" for u in batch)
             label = f"{len(batch)} UUID(s)"
             if len(all_uuids) > batch_size:
                 label += f" (batch {i // batch_size + 1})"

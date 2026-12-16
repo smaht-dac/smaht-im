@@ -1234,9 +1234,12 @@ export function syncItemAsync(folderName, typeName, uuid, env, onDone) {
   const auth = loadEnvAuth(env);
   if (!auth) { onDone(false, `No credentials for env '${env}'`, null); return; }
 
-  // type=Item&status=* so the search isn't scoped to a default item-type
-  // subset that silently drops some types (e.g. OntologyTerm) or statuses.
-  const url = `${auth.server.replace(/\/$/, '')}/search/?type=Item&status=*&uuid=${uuid}&limit=1`;
+  // OntologyTerm and TrackingItem are excluded from /search/ unless their exact
+  // type name is requested (snovault's lucene_builder.py hardcodes this) - list
+  // them explicitly alongside Item so this resync can find any item type.
+  // status=* is NOT a wildcard here: it's parsed as a literal term and matches
+  // nothing, so it must not be added.
+  const url = `${auth.server.replace(/\/$/, '')}/search/?type=Item&type=OntologyTerm&type=TrackingItem&uuid=${uuid}&limit=1`;
   const hdr = { Authorization: `Basic ${Buffer.from(`${auth.key}:${auth.secret}`).toString('base64')}` };
 
   fetch(url, { headers: hdr })
