@@ -110,7 +110,12 @@ temp-local-inserts-tissue-work
 ### Pulling from the portal
 
 `im pull` fetches items from the remote portal into the working copy and saves a
-manifest so the same query can be replayed later with `im repull`.
+manifest so the same query can be replayed later with `im repull`. It works from
+any directory - inserts are always written under `SMAHT_REPO_ROOT` (default
+`~/dbmi/smaht-portal`), not wherever you happen to run `im` from. If your
+checkout lives somewhere else, set `SMAHT_REPO_ROOT` (see
+[Environment variable overrides](#environment-variable-overrides)) or pulls
+will quietly write into the wrong (default) location.
 
 ```
 smaht portal  (data / wolf / staging)
@@ -416,6 +421,34 @@ pyenv: python: command not found
 
 Prefixing with `PYENV_VERSION=smaht311` pins the version for that single
 invocation, regardless of where you are.
+
+### Alternative: a virtualenvwrapper / plain `venv` environment
+
+`PYENV_VERSION=smaht311` only works if `smaht311` is a pyenv-managed version
+(shows up in `pyenv versions`). If your smaht-portal environment was instead
+created with `virtualenvwrapper` (`mkvirtualenv`) or `python -m venv`, pyenv
+doesn't know about it, and the alias above fails with:
+
+```
+pyenv: version `smaht311' is not installed (set by PYENV_VERSION environment variable)
+pyenv: python: command not found
+```
+
+You don't need to rebuild the environment - point the alias at the venv directly:
+
+```bash
+# 1. Install im's own dependencies into the existing smaht-portal venv
+~/.virtualenvs/smaht311/bin/pip install -r ~/smaht-im/requirements.txt
+
+# 2. Alias: use the venv's python, and put its bin/ first on PATH so the
+#    update-inserts-from-server subprocess call can be found
+alias im='PATH="$HOME/.virtualenvs/smaht311/bin:$PATH" $HOME/.virtualenvs/smaht311/bin/python ~/smaht-im/im.py'
+```
+
+Replace `~/.virtualenvs/smaht311` with your own venv's path (`echo $VIRTUAL_ENV`
+while it's active) and `~/smaht-im` with wherever you cloned this repo. As with
+the pyenv alias, `im` then works from any directory without activating the venv
+first.
 
 ---
 
