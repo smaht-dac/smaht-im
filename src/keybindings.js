@@ -35,6 +35,7 @@ export const DEFAULT_BINDINGS = {
   expandLog:    { key: 'L',      ctrl: false, label: 'Expand error log' },
   viewFullLog:  { key: 'F',      ctrl: false, label: 'View full log file' },
   viewHistory:  { key: 'H',      ctrl: false, label: 'View folder backup history' },
+  validate:     { key: 'V',      ctrl: false, label: 'View validation status / run full check' },
   viewPull:     { key: 'p',      ctrl: false, label: 'View pull/sync output' },
   cancelPull:   { key: 'x',      ctrl: false, label: 'Cancel in-progress pull/sync' },
   pullMore:     { key: 'A',      ctrl: false, label: 'Pull more into folder with a new query' },
