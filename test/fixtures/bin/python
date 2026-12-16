@@ -1,0 +1,69 @@
+#!/usr/bin/env node
+/**
+ * Fake stand-in for the real smaht311 Python interpreter, used only by the
+ * test suite (see test/helpers/env.js, which points SMAHT_PYTHON_BIN at this
+ * file for the duration of a test process). Lets ensureSchemaCache/
+ * checkSchemaValidationAsync/runFullValidationAsync in src/core.js be
+ * exercised end-to-end without a real Python install, a real smaht-portal
+ * checkout, or a real Postgres — so tests never touch anything outside
+ * their own temp directories.
+ *
+ * core.js always invokes this as `<PYTHON_BIN> <scriptPath> <args...>`, so
+ * process.argv[2] is the real script's absolute path — dispatch on its
+ * basename.
+ *
+ * Behavior is controlled entirely by env vars so tests can drive it:
+ *   FAKE_VALIDATE_EXPORT_EXIT_CODE   - non-zero to simulate export_schemas.py failing
+ *   FAKE_VALIDATE_SCHEMA_OK          - 'false' to simulate a schema validation failure (default 'true')
+ *   FAKE_VALIDATE_SCHEMA_ERRORS      - JSON array of {type,uuid,message} to report when not ok
+ *   FAKE_VALIDATE_DRYRUN_STATUS      - 'ok' | 'error' | 'unavailable' (default 'ok')
+ *   FAKE_VALIDATE_DRYRUN_REASON      - unavailableReason text when status is 'unavailable'
+ *   FAKE_VALIDATE_DRYRUN_ERRORS      - JSON array of {message} to report when status is 'error'
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+const scriptPath = process.argv[2];
+const scriptName = path.basename(scriptPath || '');
+const args = process.argv.slice(3);
+
+if (scriptName === 'export_schemas.py') {
+  const outputPath = args[0];
+  const exitCode = Number(process.env.FAKE_VALIDATE_EXPORT_EXIT_CODE ?? '0');
+  if (exitCode !== 0) {
+    console.error('[fake export_schemas.py] simulated failure');
+    process.exit(exitCode);
+  }
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  // Real schemas are far richer than this, but the fake schema check below
+  // never actually runs jsonschema against it — only validate_schema.py
+  // (the real one) reads this file's contents for real, and nothing in the
+  // test suite replaces this fake with the real validate_schema.py.
+  fs.writeFileSync(outputPath, JSON.stringify({ donor: { type: 'object' } }));
+  process.exit(0);
+} else if (scriptName === 'validate_schema.py') {
+  const ok = (process.env.FAKE_VALIDATE_SCHEMA_OK ?? 'true') === 'true';
+  const errors = ok ? [] : JSON.parse(process.env.FAKE_VALIDATE_SCHEMA_ERRORS ?? '[{"type":"donor","uuid":null,"message":"simulated failure"}]');
+  console.log(JSON.stringify({ ok, errors }));
+  process.exit(0);
+} else if (scriptName === 'validate_dryrun.py') {
+  const status = process.env.FAKE_VALIDATE_DRYRUN_STATUS ?? 'ok';
+  console.log('CHECK: donor');
+  if (status === 'unavailable') {
+    console.log('RESULT:' + JSON.stringify({
+      status: 'unavailable',
+      errors: [],
+      unavailableReason: process.env.FAKE_VALIDATE_DRYRUN_REASON ?? 'Postgres not reachable',
+    }));
+  } else if (status === 'error') {
+    const errors = JSON.parse(process.env.FAKE_VALIDATE_DRYRUN_ERRORS ?? '[{"message":"simulated failure"}]');
+    console.log('ERROR: simulated failure');
+    console.log('RESULT:' + JSON.stringify({ status: 'error', errors, unavailableReason: null }));
+  } else {
+    console.log('RESULT:' + JSON.stringify({ status: 'ok', errors: [], unavailableReason: null }));
+  }
+  process.exit(0);
+} else {
+  console.error(`[fake python] unknown script: ${scriptPath}`);
+  process.exit(1);
+}
